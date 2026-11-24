@@ -500,8 +500,6 @@ module Context : sig
 
   val combine : t -> t
 
-  val refine : t -> extra:t -> t
-
   val union : t -> t -> t
 end = struct
   module Row = struct
@@ -538,10 +536,6 @@ end = struct
       match left with
       | p :: ps -> { left = ps; right = p :: right }
       | _ -> assert false
-
-    let lshift_num n { left; right } =
-      let shifted, right = rev_split_at n right in
-      { left = shifted @ left; right }
 
     let rshift_num n { left; right } =
       let shifted, left = rev_split_at n left in
@@ -580,12 +574,15 @@ end = struct
       (* Context pruning *)
       get_mins Row.le (List.map Row.lforget ctx)
 
+  let rec lshift_num n ctx =
+    if n = 0 then ctx
+    else lshift_num (n - 1) (lshift ctx)
+
   let rshift ctx = List.map Row.rshift ctx
 
   let erase_first_col ctx = List.map Row.erase_first_col ctx
 
   let rshift_num n ctx = List.map (Row.rshift_num n) ctx
-  let lshift_num n ctx = List.map (Row.lshift_num n) ctx
 
   let combine ctx = List.map Row.combine ctx
 
@@ -617,39 +614,6 @@ end = struct
         )
     in
     filter_rec ctx
-
-  let refine base ~extra =
-    let lub_row { Row.left = l1; right = r1 } { Row.left = l2; right = r2 } =
-      match lubs l1 l2, lubs r1 r2 with
-      | exception Empty -> None
-      | linter, rinter -> Some { Row.left = linter; right = rinter }
-    in
-    let open struct type 'a num = Zero | One of 'a | Many end in
-    List.filter_map (fun row ->
-        (* If only one row from the extra context matches this one,
-           we can keep the least upper bound.
-           Otherwise we would need to compute unions, and it seems better
-           to just keep the original row. *)
-        let new_row =
-          List.fold_left (fun valid_rows extra_row ->
-              match lub_row row extra_row with
-              | None -> valid_rows
-              | Some refined_row ->
-                begin match valid_rows with
-                | Zero -> One refined_row
-                | One previous_row ->
-                  if Row.le previous_row refined_row then One refined_row
-                  else if Row.le refined_row previous_row then One previous_row
-                  else Many
-                | Many -> Many
-                end)
-            Zero extra
-        in
-        match new_row with
-        | Zero -> None
-        | One new_row -> Some new_row
-        | Many -> Some row)
-      base
 
   let lub p ctx =
     List.filter_map
@@ -3619,7 +3583,7 @@ let compile_list compile_fun division =
   in
   c_rec [] division
 
-let compile_orhandlers compile_fun lambda1 total1 ctx to_catch =
+let compile_orhandlers compile_fun lambda1 total1 _ctx to_catch =
   let rec do_rec r total_r = function
     | [] -> (r, total_r)
     | { provenance = mat; exit = i; vars; pm } :: rem -> (
@@ -3627,7 +3591,7 @@ let compile_orhandlers compile_fun lambda1 total1 ctx to_catch =
           i
           pretty_cases pm.cases;
         let ctx_jump, total_r = Jumps.extract i total_r in
-        let ctx = Context.lshift_num (ncols mat) (Context.refine ctx ~extra:ctx_jump) in
+        let ctx = Context.lshift_num (ncols mat) ctx_jump in
         match compile_fun ctx pm with
         | exception Unused ->
           if rem <> [] then separate_debug_output ();
